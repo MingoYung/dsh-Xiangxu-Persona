@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 
 export const inject = ['llm', 'personaMemory', 'agents', 'tools'];
+const toolNames = (tools, agent) => (typeof tools.getAll === 'function' ? tools.getAll(agent) : tools.schemas(agent)).map(tool => tool.name);
 const provider = 'persona-reflection-fixture', model = 'fixture-v1';
 const textOf = message => (message?.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('\n');
 const argsOf = block => { try { return typeof block.arguments === 'string' ? JSON.parse(block.arguments) : block.arguments ?? {}; } catch { return {}; } };
@@ -181,12 +182,12 @@ async function runFixture(ctx, config, connection) {
         await ctx.get('sessions').flush(handle.agent.session); return reply({ accepted: true, sessionId: handle.agent.id, phase });
       }
       if (request.url === '/state') {
-        const c = manager.getCoordinator(); if (!c) return reply({ loaded: false, scopes: ctx.agents.list().map(agent => ({ sessionId: agent.id, status: agent.status, tools: ctx.tools.schemas(agent).map(item => item.name) })) });
+        const c = manager.getCoordinator(); if (!c) return reply({ loaded: false, scopes: ctx.agents.list().map(agent => ({ sessionId: agent.id, status: agent.status, tools: toolNames(ctx.tools, agent) })) });
         const observedPhaseRuns = Object.fromEntries([...phaseRuns].map(([name, ids]) => [name, [...ids]]));
         const observation = await readReflectionObservation(c);
         if (!observation.observationStable) record({ kind: 'unstable-state-observation', phase, versions: observation.observationVersions });
         return reply({ loaded: true, phase, phaseRuns: observedPhaseRuns, ...observation, errors: c.errors,
-          scopes: ctx.agents.list().map(agent => ({ sessionId: agent.id, status: agent.status, header: agent.session.header, tools: ctx.tools.schemas(agent).map(item => item.name),
+          scopes: ctx.agents.list().map(agent => ({ sessionId: agent.id, status: agent.status, header: agent.session.header, tools: toolNames(ctx.tools, agent),
             snapshot: c.agents.get(agent.id)?.latestSnapshot ?? null, attachedToPersona: c.agents.has(agent.id) })) });
       }
       response.writeHead(404).end('{}');

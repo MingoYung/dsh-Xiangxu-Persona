@@ -11,6 +11,9 @@ const id = value => typeof value === 'string' && value.length > 0 && value.lengt
 const digest = value => createHash('sha256').update(value).digest('hex');
 const missing = error => ['SESSION_QUERY_SESSION_NOT_FOUND', 'SESSION_NOT_FOUND', 'ENOENT'].includes(error?.code);
 const absentEvent = error => error?.code === 'SESSION_QUERY_EVENT_NOT_FOUND';
+// Harness 0.3 moved continuable child preparation to the host manager.
+const supportsWorker = backend => backend?.inheritsParentContext === false && backend.capabilities?.agentPreset === true
+  && (backend.continuable === true || (backend.continuable === undefined && typeof backend.prepareContinuable === 'function'));
 const statusOf = result => result?.stopReason === 'completed' ? 'completed' : result?.stopReason === 'aborted' ? 'cancelled' : 'failed';
 const copy = value => value === undefined ? undefined : structuredClone(value);
 
@@ -119,7 +122,7 @@ export function createDelegationHost({ ctx, workerPresetId = TASK_WORKER_PRESET,
       if (entry.cancelRequested) controller.abort({ kind: 'parent' });
       const subagents = get(ctx, 'subagents'), presetRegistry = get(ctx, 'agentPresets');
       const backend = subagents?.getProvider?.(provider);
-      if (typeof ctx.agents?.get !== 'function' || typeof subagents?.startActivation !== 'function' || !backend || backend.inheritsParentContext !== false || backend.capabilities?.agentPreset !== true || typeof backend.prepareContinuable !== 'function') fail('TASK_HOST_UNAVAILABLE', '宿主没有提供支持独立预设和新上下文的原生spawn服务');
+      if (typeof ctx.agents?.get !== 'function' || typeof subagents?.startActivation !== 'function' || !supportsWorker(backend)) fail('TASK_HOST_UNAVAILABLE', '宿主没有提供支持独立预设和新上下文的原生spawn服务');
       if (!presetRegistry?.mount) fail('TASK_WORKER_PRESET_UNAVAILABLE', '宿主未提供独立工作预设');
       const parent = ctx.agents.get(entry.metadata.parentSessionId);
       if (!parent) fail('TASK_PARENT_UNAVAILABLE', '任务所属的主会话当前不可用');
@@ -244,7 +247,7 @@ export function createDelegationHost({ ctx, workerPresetId = TASK_WORKER_PRESET,
   }
   function capabilities() { const subagents = get(ctx, 'subagents'), backend = subagents?.getProvider?.(provider), query = get(ctx, 'sessionQuery');
     const traceAvailable = typeof query?.readEvent === 'function' && typeof query?.readSession === 'function';
-    const nativeAvailable = typeof ctx.agents?.get === 'function' && typeof subagents?.startActivation === 'function' && backend?.inheritsParentContext === false && backend?.capabilities?.agentPreset === true && typeof backend?.prepareContinuable === 'function';
+    const nativeAvailable = typeof ctx.agents?.get === 'function' && typeof subagents?.startActivation === 'function' && supportsWorker(backend);
     return { available: !closed && nativeAvailable && traceAvailable && typeof get(ctx, 'agentPresets')?.mount === 'function', nativeAvailable, traceAvailable,
       workerPresetId, provider, resultDelivery: 'caller', permissionBoundary: 'inherited-dsh-user-policy' }; }
   return { registerTask, lookupWorker: sessionId => records.has(sessionId) ? lookupTaskWorker(sessionId) : null, capabilities, start, inspect, readEvents, cancel, readArtifact, forgetTask,

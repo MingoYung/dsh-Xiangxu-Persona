@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 
 export const inject = ['llm', 'personaMemory', 'agents', 'tools'];
+const toolNames = (tools, agent) => (typeof tools.getAll === 'function' ? tools.getAll(agent) : tools.schemas(agent)).map(tool => tool.name);
 const provider = 'persona-delegation-fixture', model = 'fixture-v1';
 const textOf = message => (message?.content ?? []).filter(x => x.type === 'text').map(x => x.text).join('\n');
 const argsOf = block => { try { return typeof block.arguments === 'string' ? JSON.parse(block.arguments) : block.arguments; } catch { return {}; } };
@@ -18,10 +19,10 @@ export async function apply(ctx, config) {
     if (options.provider !== provider || options.model !== model) { record({ kind: 'non-fixture-route-rejected', provider: options.provider, model: options.model }); throw Error('Dedicated delegation fixture refuses non-fixture routes'); }
     capture('host-llm-stream-input', options); return next();
   });
-  ctx.on('agent/created', ({ agent, source }) => record({ kind: 'agent-created', sessionId: agent.id, header: agent.session.header, source, tools: ctx.tools.schemas(agent).map(x => x.name) }), { global: true });
+  ctx.on('agent/created', ({ agent, source }) => record({ kind: 'agent-created', sessionId: agent.id, header: agent.session.header, source, tools: toolNames(ctx.tools, agent) }), { global: true });
   ctx.on('session/event', (session, event) => { if (['user/message', 'assistant/message', 'tool/call', 'tool/result', 'turn/end'].includes(event.type)) record({ kind: 'session-event', sessionId: session.id, event: serial(event) }); }, { global: true });
   const manager = ctx.get('personaMemory');
-  const scopeSample=agent=>({sessionId:agent?.id,preset:agent?ctx.get('agentPresets').composedPreset(agent.ctx):null,tools:agent?ctx.tools.schemas(agent).map(x=>x.name):[],attached:agent?manager.getCoordinator()?.agents.has(agent.id):false,disposers:agent?manager.getCoordinator()?.agents.get(agent.id)?.disposers?.length:null});
+  const scopeSample=agent=>({sessionId:agent?.id,preset:agent?ctx.get('agentPresets').composedPreset(agent.ctx):null,tools:agent?toolNames(ctx.tools,agent):[],attached:agent?manager.getCoordinator()?.agents.has(agent.id):false,disposers:agent?manager.getCoordinator()?.agents.get(agent.id)?.disposers?.length:null});
   ctx.on('agent/pre-step',async(payload,next)=>{record({kind:'diagnostic-pre-step-before',...scopeSample(payload.agent)});const value=await next();record({kind:'diagnostic-pre-step-after',...scopeSample(payload.agent),decision:value.kind});return value;},{global:true,prepend:true});
   ctx.on('system-prompt/assemble',async(assembly,context,next)=>{record({kind:'diagnostic-prompt-before',...scopeSample(context.agent)});const value=await next();record({kind:'diagnostic-prompt-after',...scopeSample(context.agent),sections:value.sections?.map(x=>x.name)});return value;},{global:true,prepend:true});
   const metadata = (p, m) => ({ provider: p, id: m, name: 'Isolated delegation fixture', context: { contextWindow: 1048576 }, defaultMaxTokens: 4096, inputModalities: ['text'], systemPromptUpdate: 'in-history' });
@@ -118,7 +119,7 @@ export async function apply(ctx, config) {
       if (request.url === '/prompt') { handle.agent.followup({ id: 'parent-human-' + randomUUID(), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: body.text }] }); await ctx.get('sessions').flush(handle.agent.session); return reply({ accepted: true }); }
       if (request.url === '/snapshot') {
         await c.readyState(); return reply({ loaded: true, tasks: await c.tasks.list(), memory: await c.repository.browseMemory({ scope: 'all', limit: 100 }), persona: await c.repository.getPersona(), runtime: await c.repository.getRuntime(), errors: c.errors,
-          scopes: ctx.agents.list().map(agent => ({ sessionId: agent.id, status: agent.status, header: agent.session.header, tools: ctx.tools.schemas(agent).map(x => x.name), attachedToPersona: c.agents.has(agent.id) })) });
+          scopes: ctx.agents.list().map(agent => ({ sessionId: agent.id, status: agent.status, header: agent.session.header, tools: toolNames(ctx.tools, agent), attachedToPersona: c.agents.has(agent.id) })) });
       }
       if (request.url === '/task') return reply(await c.tasks.get({ taskId: body.taskId }));
       if (request.url === '/read') return reply(await c.tasks.read(body));

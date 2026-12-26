@@ -13,8 +13,10 @@ export function acquireTaskWorkerScope(agent, binding) {
   let state = scopes.get(agent);
   if (!state) {
     const tools = agent.ctx?.tools;
-    if (typeof tools?.restrict !== 'function' || typeof tools?.guard !== 'function' || typeof tools?.schemas !== 'function') fail('TASK_WORKER_SCOPE_UNAVAILABLE', '宿主不能建立独立工作工具作用域');
-    const present = new Set(tools.schemas(agent).map(tool => tool.name));
+    if (typeof tools?.restrict !== 'function' || typeof tools?.guard !== 'function' || (typeof tools?.getAll !== 'function' && typeof tools?.schemas !== 'function')) fail('TASK_WORKER_SCOPE_UNAVAILABLE', '宿主不能建立独立工作工具作用域');
+    // 0.3 exposes registry entries. 0.2 exposes the projected schemas.
+    const entries = typeof tools.getAll === 'function' ? tools.getAll(agent) : tools.schemas(agent);
+    const present = new Set(entries.map(tool => tool.name));
     state = { claims: new Set(), releaseMask: tools.restrict({ allow: WORKER_TOOL_NAMES.filter(name => present.has(name)) }) };
     try { state.releaseGuard = tools.guard(exec => allowed.has(exec.name) || exec.name === 'run_code' ? undefined : 'TASK_WORKER_TOOL_SCOPE: 此能力通过主会话的相续任务或已授权平台入口执行'); }
     catch (error) { state.releaseMask?.(); throw error; }

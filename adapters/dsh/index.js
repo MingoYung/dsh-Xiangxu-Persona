@@ -1,3 +1,5 @@
+import { projectPromptSections } from './compat/prompt-sections.js';
+import { bindPersonaTool, stagePersonaTools } from './compat/tool-step.js';
 import { conversationOrientation } from '../../core/onboarding.js';
 import { externalConversationReference } from './conversation-reference.js';
 import { confirmedPrivateText, privateExpressionMessages } from './private-expression.js';
@@ -105,6 +107,14 @@ const QQ_PRIVATE_SHORT_CHAT = [
 ].join('\n');
 
 const QQ_PRIVATE_EXCHANGE_CONTEXT = 'persona-memory:qq-private-exchange';
+
+function personaToolDefinitions() {
+  return Object.keys(TOOL_PARAMETERS).map(name => ({
+    name, description: DESCRIPTIONS[name],
+    parameters: { type: 'object', properties: TOOL_PARAMETERS[name], ...(name === 'memory_search' ? { required: ['query'] } : name === 'memory_forget' ? { required: ['reason'] } : {}), additionalProperties: false },
+    output: { schema: OBJECT, render: name === 'persona_platform' ? renderPlatformOutput : (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+  }));
+}
 
 function privateExchangeContext(focus) {
   return '[qq_private_current_exchange]\n' + JSON.stringify({
@@ -669,23 +679,25 @@ export function createDshCoordinator(ctx, config = {}) {
   // The native request envelope is authoritative. Another plugin's complete
   // prompt may replace sections after the assembly waterfall; never pay for a
   // personality turn whose required data disappeared at that final boundary.
-  const privateExpressionRequests = new WeakSet();
+  const projectedRequests = new WeakSet();
   const mandatoryStreamDisposer = typeof ctx.on === 'function' ? ctx.on('llm/stream', (options, next) => {
     // DSH marks its auxiliary compactor with this purpose. It replays a
     // historical system prefix and does not produce a personality reply;
     // applying the current turn's projection would block host compaction.
     // Other purposes, including an absent purpose on native replies, stay strict.
-    if (options.purpose === 'compaction' || privateExpressionRequests.has(options)) return next();
+    if (options.purpose === 'compaction' || projectedRequests.has(options)) return next();
     const state = [...agents.values()].find(item => item.agent?.session?.id === options.sessionId);
     if (!state) return next();
     const prepared = options.signal ? state.projectionsBySignal?.get(options.signal)
       : { texts: state.personaPromptTexts, snapshot: state.latestSnapshot, privateFocus: state.privateReplyFocus };
     const expected = prepared?.texts;
-    const systemText = (options.messages ?? []).filter(message => message.role === 'system').map(message =>
+    const projection = projectPromptSections(options.messages ?? [], expected);
+    const systemText = projection.systemText ?? projection.messages.filter(message => message.role === 'system').map(message =>
       typeof message.content === 'string' ? message.content : (message.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('\n')).join('\n');
     const projectionFailure = closed ? 'coordinator_closed' : state.disposed ? 'agent_disposed'
       : !prepared ? 'projection_lookup_missing' : !prepared.snapshot?.mandatoryContext?.complete ? 'snapshot_incomplete'
       : !expected || !['protocolText', 'conversationText', 'liveText'].every(key => typeof expected[key] === 'string' && expected[key]) ? 'projection_text_unavailable'
+      : projection.failure ? projection.failure
       : !systemText.includes(expected.protocolText.trim()) ? 'protocol_missing'
       : !systemText.includes(expected.conversationText.trim()) ? 'conversation_missing'
       : expected.channelOutputText && !systemText.includes(expected.channelOutputText.trim()) ? 'channel_output_missing'
@@ -711,15 +723,20 @@ export function createDshCoordinator(ctx, config = {}) {
         const meta = await repository.store.readJson('meta/state.json');
         options.signal?.throwIfAborted();
         if (closed || state.disposed || epoch !== sourceResultEpoch) throw personaContextFailure();
-        const request = { ...options, xiangxuPrivateExpression: true, messages: privateExpressionMessages(options.messages, {
+        const request = { ...options, xiangxuPrivateExpression: true, messages: privateExpressionMessages(projection.messages, {
           currentSources: focus.sources,
           isParticipant: message => message.role === 'user' && matchesExternalSource(message.source, channel),
           receiptFor: sourceEventId => coordinator.externalDelivery?.findOutboundReceipt?.({ sessionId: options.sessionId, sourceEventId }),
           isRevoked: privateSourceRevocations(meta, options.sessionId),
         }) };
-        privateExpressionRequests.add(request);
+        projectedRequests.add(request);
         yield* ctx.llm.stream(request);
       })();
+    }
+    if (projection.messages !== options.messages && options.messages) {
+      const request = { ...options, messages: projection.messages };
+      projectedRequests.add(request);
+      return ctx.llm.stream(request);
     }
     return next();
   }) : null;
@@ -1163,14 +1180,18 @@ export function createDshCoordinator(ctx, config = {}) {
     // DSH places named runtime context after admitted participant input. It
     // has its own source classification and does not become participant chat.
     if (privateFocus) contexts.push({ name: QQ_PRIVATE_EXCHANGE_CONTEXT, text: privateExchangeContext(privateFocus), interpolate: false });
+    // DSH 0.3 persists the order for each named contribution. An undefined
+    // order makes the entire system/message fail JSON validation.
+    const suffix = agent.ctx?.systemPrompt?.getSectionOrder?.('DEPLOYMENT_PERSONA_SUFFIX') ?? 10200;
+    const section = (name, text, offset) => ({ name: 'persona-memory:' + name, text, order: suffix + offset, interpolate: false });
     return { ...value, contexts, sections: [...sections.filter(section => !['persona-memory:conversation', 'persona-memory:protocol', 'persona-memory:live',
       'persona-memory:channel-output', 'persona-memory:social-dialogue', 'persona-memory:qq-private-short-chat'].includes(section.name)),
-      ...(externalTextChannel ? [{ name: 'persona-memory:channel-output', text: channelOutput, interpolate: false }] : []),
-      { name: 'persona-memory:conversation', text: conversationText, interpolate: false },
-      { name: 'persona-memory:protocol', text: CONTROL_GUIDANCE, interpolate: false },
-      { name: 'persona-memory:live', text: snapshot.injectedText, interpolate: false },
-      ...(groupDialogue ? [{ name: 'persona-memory:social-dialogue', text: socialDialogueText, interpolate: false }] : []),
-      ...(privateShortChat ? [{ name: 'persona-memory:qq-private-short-chat', text: QQ_PRIVATE_SHORT_CHAT, interpolate: false }] : [])] };
+      ...(externalTextChannel ? [section('channel-output', channelOutput, 1)] : []),
+      section('conversation', conversationText, 2),
+      section('protocol', CONTROL_GUIDANCE, 3),
+      section('live', snapshot.injectedText, 4),
+      ...(groupDialogue ? [section('social-dialogue', socialDialogueText, 5)] : []),
+      ...(privateShortChat ? [section('qq-private-short-chat', QQ_PRIVATE_SHORT_CHAT, 6)] : [])] };
   }
   function personaContextFailure(cause) {
     const budget = ['PERSONA_CONTEXT_BUDGET', 'ESSENTIAL_CONTEXT_BUDGET', 'CONTEXT_SEGMENT_BUDGET'].includes(cause?.code);
@@ -1357,10 +1378,10 @@ export function createDshCoordinator(ctx, config = {}) {
         return entered;
         } catch (error) { const failure = personaContextFailure(error); report(failure); throw failure; }
       });
-      for (const toolName of Object.keys(TOOL_PARAMETERS)) keep(scope.tools.register({ name: toolName, description: DESCRIPTIONS[toolName],
-        parameters: { type: 'object', properties: TOOL_PARAMETERS[toolName], ...(toolName === 'memory_search' ? { required: ['query'] } : toolName === 'memory_forget' ? { required: ['reason'] } : {}), additionalProperties: false },
-        output: { schema: OBJECT, render: toolName === 'persona_platform' ? renderPlatformOutput : (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
-        async execute(args, exec) {
+      const definitions = personaToolDefinitions();
+      keep(stagePersonaTools(agent, definitions));
+      for (const definition of definitions) keep(bindPersonaTool(agent, definition, async (args, exec) => {
+          const toolName = definition.name;
           const toolTurn = state.platformPreviewTurn;
           try {
           await coordinator.ready; await intake;
@@ -1588,7 +1609,7 @@ export function createDshCoordinator(ctx, config = {}) {
             }
             return asToolJson(diagnostic);
           }
-        } }));
+        }));
       on('agent/disposed', () => { state.disposed = true; state.platformPreviewProofs.clear(); agents.delete(agent.id); });
       const query = safeGet(ctx, 'sessionQuery');
       if (!initializationError && query?.readSession) {
@@ -1709,7 +1730,7 @@ export function apply(ctx, config = {}) {
   if (config.role === 'agent') {
     const coordinator = safeGet(ctx, 'personaMemory') ?? coordinators.get(root);
     if (!coordinator) throw new Error('Load the Xiangxu Persona manager before selecting the personality preset');
-    mountCompanionScope(ctx, coordinator, { isWorkerSession: sessionId => Boolean(lookupTaskWorker(sessionId)) });
+    mountCompanionScope(ctx, coordinator, { toolDefinitions: personaToolDefinitions, isWorkerSession: sessionId => Boolean(lookupTaskWorker(sessionId)) });
     return;
   }
   if (coordinators.has(root)) throw new Error('A Xiangxu Persona manager already owns this default root');

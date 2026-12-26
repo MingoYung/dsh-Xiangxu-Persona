@@ -1,3 +1,4 @@
+import { stagePersonaTools } from './compat/tool-step.js';
 const managerLeases = new WeakMap();
 const resolveBarrierKey = Symbol.for('xiangxu-persona.tools.resolve-barrier');
 const cordisOriginal = Symbol.for('cordis.original');
@@ -90,7 +91,7 @@ function releaseLease(lease, claim) {
  * The SDK can select a preset after agent/created. Its registry emits
  * agent-preset/selected(sessionId, presetId) after rebinding the Agent scope.
  */
-export function mountCompanionScope(ctx, manager, { presetId = 'persona-memory', isWorkerSession = () => false } = {}) {
+export function mountCompanionScope(ctx, manager, { presetId = 'persona-memory', toolDefinitions, isWorkerSession = () => false } = {}) {
   const owned = new Map(), pending = new Set(); let closed = false;
   const service = name => { try { return ctx.get?.(name) ?? ctx[name]; } catch { return undefined; } };
   const actualPreset = (agent, announced) => service('agentPresets')?.composedPreset?.(agent.ctx) ?? announced ?? agent.session?.header?.agentPreset;
@@ -117,9 +118,12 @@ export function mountCompanionScope(ctx, manager, { presetId = 'persona-memory',
     const priorDisposal = previous ? dispose(previous) : Promise.resolve();
     // The SDK event emitter need not await memory attachment. Mask immediately.
     const item = { agent, release: agent.ctx.tools.restrict({ allow: [] }), claim: {}, disposed: false };
+    let finishStage;
+    try { finishStage = stagePersonaTools(agent, toolDefinitions?.()); }
+    catch (error) { item.release(); throw error; }
     owned.set(agent.id, item);
     item.lease = acquireLease(manager, agent, item.claim);
-    item.task = track(Promise.all([item.lease.task, priorDisposal]).then(() => undefined));
+    item.task = track(Promise.all([item.lease.task, priorDisposal]).then(() => undefined).finally(finishStage));
     item.task.catch(report);
     if (typeof agent.ctx.on === 'function') item.releaseGate = agent.ctx.on('agent/pre-step', async (_payload, next) => {
       await item.task;

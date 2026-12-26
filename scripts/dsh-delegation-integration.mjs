@@ -177,7 +177,15 @@ try {
   check('parentActuallyCalledPersonaTaskCreate', events.some(row => row.sessionId === 'delegation_parent_fixture' && row.event?.type === 'tool/call' && row.event.data.name === 'persona_task' && argsOfEvent(row.event.data).action === 'create'));
   const workerCreated = events.find(row => row.kind === 'agent-created' && row.sessionId === workerSessionId);
   check('nativeWorkerHasSeparateStableSession', workerCreated?.header.parentSession === 'delegation_parent_fixture' && workerCreated.header.isSeeded === false && workerCreated.header.agentPreset === 'xiangxu-task-worker');
-  check('nativeInitialEnvelopeIsReallyUserAndWasNotRewrittenByFixture', events.some(row => row.sessionId === workerSessionId && row.event?.type === 'user/message' && row.event.data.source?.kind === 'user' && textEvent(row.event.data).includes('TASK_WORKER_PAYLOAD')));
+  // 0.2 submits a user envelope. 0.3 attributes the same native user-role
+  // instruction to an explicit relay from the exact delegating agent.
+  check('nativeInitialEnvelopePreservesWorkerInstructionSource', events.some(row => {
+    const data = row.event?.data, source = data?.source;
+    const original = source?.kind === 'user' || (source?.kind === 'agent-message' && source.form === 'relay'
+      && source.senderSessionId === workerCreated.header.parentSession);
+    return row.sessionId === workerSessionId && row.event?.type === 'user/message' && data.role === 'user'
+      && original && textEvent(data).includes('TASK_WORKER_PAYLOAD');
+  }));
   const workerRequests = requests.filter(row => row.kind === 'fixture-provider-received-request' && row.tools.includes('read') && !row.tools.includes('persona_task'));
   check('workerActuallyRanAgainstFixedProvider', workerRequests.length >= 3);
   check('workerDoesNotInheritPrivateParentContext', workerRequests.every(row => !JSON.stringify(row.messages).includes('PARENT_PRIVATE_ONLY')));

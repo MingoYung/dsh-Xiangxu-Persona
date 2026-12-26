@@ -2,6 +2,10 @@
 
 插件通过 [收录 PR #10004](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/10004) 合并入 DSH Market 目录，时间为北京时间 2026-10-29 01:23:08。[目录条目](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/data/plugins/MingoYung__dsh-Xiangxu-Persona.yml) 指向 [MingoYung/dsh-Xiangxu-Persona](https://github.com/MingoYung/dsh-Xiangxu-Persona) 仓库，版本以插件 manifest 为准，客户端按市场更新机制刷新。
 
+## 0.14.3
+
+适配 DSH NEXT 2.0.29-next 和 Harness SDK 0.3.0-rc.3。新版在首轮提前确定工具列表，按变化追加系统提示，并调整了独立工作会话的启动接口。相续现按会话绑定工具，在发送请求前核对当前有效的提示，兼容两代委派接口。现有人格和记忆可直接沿用。见[兼容说明与验证范围](dsh-2.0.29-compatibility.md)。
+
 ## 0.14.2
 
 DSH NEXT 2.0.24-next 使用 Harness SDK 0.2.2-rc.5。相续沿用 0.14.1 的运行实现，已在新版隔离宿主复验生命周期、角色挂载、委派、整理、QQ 模拟桥和设置页。新版拒答流程通过实际宿主模型服务验证，失败及实际用量按既有机制记录。结果见[兼容说明](dsh-2.0.24-compatibility.md)。真实平台往返与自然聊天验收继续按各自回执记录。
